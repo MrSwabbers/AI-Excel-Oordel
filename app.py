@@ -10,6 +10,13 @@ from time import time
 from flask import Flask, abort, redirect, render_template, request, send_file, url_for
 
 from main import analyze_workbook, save_advice_report
+from storage import (
+    cleanup_report_sessions,
+    database_enabled,
+    delete_report_session,
+    load_report_session,
+    save_report_session,
+)
 
 
 app = Flask(__name__)
@@ -39,12 +46,29 @@ def _cleanup_sessions():
             if session_dir.exists():
                 shutil.rmtree(session_dir)
             _sessions.pop(session_id, None)
+    if database_enabled():
+        cleanup_report_sessions()
 
 
 def _get_session(session_id):
     _cleanup_sessions()
     with _sessions_lock:
-        return _sessions.get(session_id)
+        session = _sessions.get(session_id)
+    if session is not None:
+        return session
+
+    session = load_report_session(session_id)
+    if session is None:
+        return None
+
+    # Materialize the stored workbook only when a report is requested.
+    session_dir = _session_dir / session_id
+    session_dir.mkdir(parents=True, exist_ok=True)
+    suffix = Path(session["filename"]).suffix.casefold()
+    source_path = session_dir / f"bronbestand{suffix}"
+    source_path.write_bytes(session.pop("source_data"))
+    session["source"] = str(source_path)
+    return session
 
 
 @app.get("/")
@@ -70,28 +94,49 @@ def analyze():
 
     _cleanup_sessions()
     session_id = secrets.token_urlsafe(16)
-    session_path = _session_dir / session_id
-    session_path.mkdir(parents=True)
-    source_path = session_path / f"bronbestand{suffix}"
+    session_dir = _session_dir / session_id
+    session_dir.mkdir(parents=True)
+    source_path = session_dir / f"bronbestand{suffix}"
     uploaded.save(source_path)
 
     try:
         findings, summary = analyze_workbook(source_path)
     except Exception as exc:
-        shutil.rmtree(session_path)
+        shutil.rmtree(session_dir)
         return render_template(
             "index.html",
             error=f"Het bestand kon niet worden gecontroleerd: {exc}",
         ), 400
 
-    with _sessions_lock:
-        _sessions[session_id] = {
-            "created": time(),
-            "source": str(source_path),
-            "filename": uploaded.filename,
-            "findings": findings,
-            "summary": summary,
-        }
+    session = {
+        "created": time(),
+        "source": str(source_path),
+        "filename": uploaded.filename,
+        "findings": findings,
+        "summary": summary,
+    }
+
+    if database_enabled():
+        try:
+            save_report_session(
+                session_id,
+                uploaded.filename,
+                source_path.read_bytes(),
+                findings,
+                summary,
+            )
+            # PostgreSQL now owns the session; no worker-local state is needed.
+            shutil.rmtree(session_dir)
+        except Exception:
+            shutil.rmtree(session_dir, ignore_errors=True)
+            app.logger.exception("Opslaan van analysesessie in PostgreSQL is mislukt")
+            return render_template(
+                "index.html",
+                error="De resultaten konden niet veilig worden opgeslagen. Probeer het opnieuw.",
+            ), 503
+    else:
+        with _sessions_lock:
+            _sessions[session_id] = session
 
     return render_template(
         "results.html",
@@ -139,11 +184,14 @@ def download_report(session_id):
 def clear_session(session_id):
     session = _get_session(session_id)
     if session is not None:
-        session_dir = Path(session["source"]).parent
-        if session_dir.exists():
-            shutil.rmtree(session_dir)
+        if session.get("source"):
+            session_dir = Path(session["source"]).parent
+            if session_dir.exists():
+                shutil.rmtree(session_dir)
         with _sessions_lock:
             _sessions.pop(session_id, None)
+        if database_enabled():
+            delete_report_session(session_id)
     return redirect(url_for("index"))
 
 
