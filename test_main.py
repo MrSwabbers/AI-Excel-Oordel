@@ -13,6 +13,7 @@ from main import (
     LIST_DEFINITIONS,
     TABLE_SCHEMAS,
     WORKSHEET_ORDER,
+    analyze_workbook,
     build_api_sample,
     build_workbook,
     execute_extraction_code,
@@ -21,6 +22,7 @@ from main import (
     parse_context_rows,
     preview_workbook,
     request_transform,
+    save_advice_report,
     validate_api_base_url,
     validate_extraction_code,
     validate_transform_code,
@@ -787,6 +789,54 @@ def extract_tables(df):
             "        return df\n"
         )
         self.assertEqual(validate_transform_code(valid), valid)
+
+
+class WorkbookAnalysisTests(unittest.TestCase):
+    def test_analysis_reports_issues_and_saves_a_separate_advice_report(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            source = Path(temp_dir) / "source.xlsx"
+            report_path = Path(temp_dir) / "advice.xlsx"
+            workbook = Workbook()
+            worksheet = workbook.active
+            worksheet.title = "Relaties"
+            worksheet.append(["Naam", "E-mail", "Startdatum", "Status"])
+            worksheet.append(["Acme", "geen-adres", "niet bekend", None])
+            worksheet.append(["Acme", "geen-adres", "niet bekend", None])
+            worksheet.append(["Voorbeeld", "info@example.test", "03-12-2026", "Actief"])
+            worksheet["D5"] = "#REF!"
+            worksheet["B6"] = '=IF(TRUE,"geen-adres","")'
+            workbook.create_sheet("Leeg")
+            workbook.save(source)
+            workbook.close()
+            original_bytes = source.read_bytes()
+
+            findings, summary = analyze_workbook(source)
+            checks = {finding["Controle"] for finding in findings}
+
+            self.assertTrue(
+                {
+                    "Lege waarden",
+                    "E-mailadres",
+                    "Datumformaat",
+                    "Dubbele rijen",
+                    "Excel-foutwaarde",
+                    "Leeg werkblad",
+                }.issubset(checks)
+            )
+            email_finding = next(
+                finding for finding in findings if finding["Controle"] == "E-mailadres"
+            )
+            self.assertIn("2 waarde(n)", email_finding["Bevinding"])
+            self.assertEqual(source.read_bytes(), original_bytes)
+            self.assertEqual(summary[0]["Rijen"], 5)
+
+            save_advice_report(report_path, source, findings, summary)
+            report = load_workbook(report_path, data_only=True)
+            self.assertEqual(report.sheetnames, ["Adviesrapport", "Werkbladen"])
+            self.assertEqual(report["Adviesrapport"]["A4"].value, "Blad")
+            self.assertEqual(report["Adviesrapport"].max_row, len(findings) + 4)
+            self.assertEqual(report["Werkbladen"]["A2"].value, "Relaties")
+            report.close()
 
 
 if __name__ == "__main__":

@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="nl">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Excel controleren</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
+</head>
+<body>
+    <main class="page">
+        <section class="hero">
+            <div>
+                <p class="eyebrow">Lokaal Excel-advies</p>
+                <h1>Excel controleren</h1>
+                <p class="intro">Herken mogelijke fouten en verbeterpunten in een Excel-bestand. De bron wordt niet aangepast.</p>
+            </div>
+        </section>
+
+        {% if error %}
+        <div class="alert">{{ error }}</div>
+        {% endif %}
+
+        <section class="upload-card">
+            <form action="{{ url_for('analyze') }}" method="post" enctype="multipart/form-data" class="upload-form">
+                <label for="file" class="upload-zone">
+                    <span class="upload-icon" aria-hidden="true">XLS</span>
+                    <strong>Selecteer een Excel-bestand</strong>
+                    <span>.xlsx of .xlsm, maximaal 50 MB</span>
+                </label>
+                <input id="file" name="file" type="file" accept=".xlsx,.xlsm,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel.sheet.macroEnabled.12" required>
+                <button type="submit" class="primary">Controleer bestand</button>
+            </form>
+        </section>
+
+        <section class="checks">
+            <h2>Wat wordt gecontroleerd?</h2>
+            <div class="check-grid">
+                <article><span>01</span><h3>Lege waarden</h3><p>Kolommen met gedeeltelijk ontbrekende gegevens.</p></article>
+                <article><span>02</span><h3>Dubbele gegevens</h3><p>Kolomnamen en volledige gegevensrijen.</p></article>
+                <article><span>03</span><h3>Kolominhoud</h3><p>Waarschuwingen voor e-mails, datums en foutwaarden.</p></article>
+                <article><span>04</span><h3>Werkbladen</h3><p>Ontbrekende koppen en lege werkbladen.</p></article>
+            </div>
+        </section>
+    </main>
+</body>
+</html>

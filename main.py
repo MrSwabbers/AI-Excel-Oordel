@@ -9,6 +9,7 @@ import sys
 import tempfile
 import threading
 import traceback
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -2362,32 +2363,376 @@ def load_source_dataframe(source_path):
     return pd.DataFrame(rows, columns=headers)
 
 
+def _is_empty_excel_value(value):
+    return value is None or isinstance(value, str) and not value.strip()
+
+
+def _display_cell_value(value):
+    if isinstance(value, (datetime, pd.Timestamp)):
+        return value.isoformat(sep=" ", timespec="seconds")
+    return str(value)
+
+
+def _parse_advisory_date(value):
+    if isinstance(value, (datetime, pd.Timestamp)):
+        return True
+    if not isinstance(value, str):
+        return False
+    value = value.strip()
+    for date_format in (
+        "%Y-%m-%d",
+        "%d-%m-%Y",
+        "%d/%m/%Y",
+        "%Y/%m/%d",
+        "%d-%m-%y",
+        "%d/%m/%y",
+    ):
+        try:
+            datetime.strptime(value, date_format)
+            return True
+        except ValueError:
+            continue
+    return False
+
+
+def analyze_workbook(source_path):
+    workbook = load_workbook(source_path, data_only=False, read_only=False)
+    findings = []
+    summary = []
+    email_pattern = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+    excel_errors = {
+        "#DIV/0!",
+        "#N/A",
+        "#NAME?",
+        "#NULL!",
+        "#NUM!",
+        "#REF!",
+        "#VALUE!",
+        "#SPILL!",
+        "#CALC!",
+    }
+
+    def add_finding(sheet, location, check, priority, finding, advice):
+        findings.append(
+            {
+                "Blad": sheet,
+                "Cel(len)": location,
+                "Controle": check,
+                "Prioriteit": priority,
+                "Bevinding": finding,
+                "Advies": advice,
+            }
+        )
+
+    try:
+        for worksheet in workbook.worksheets:
+            rows = list(worksheet.iter_rows())
+            populated_rows = [
+                row_index
+                for row_index, row in enumerate(rows)
+                if any(not _is_empty_excel_value(cell.value) for cell in row)
+            ]
+            summary.append(
+                {
+                    "Blad": worksheet.title,
+                    "Rijen": len(populated_rows),
+                    "Kolommen": worksheet.max_column,
+                }
+            )
+            if not populated_rows:
+                add_finding(
+                    worksheet.title,
+                    "-",
+                    "Leeg werkblad",
+                    "Laag",
+                    "Dit werkblad bevat geen ingevulde cellen.",
+                    "Controleer of dit werkblad nodig is of dat de gegevens ontbreken.",
+                )
+                continue
+
+            header_row_index = max(
+                populated_rows[:10],
+                key=lambda row_index: sum(
+                    not _is_empty_excel_value(cell.value)
+                    for cell in rows[row_index]
+                ),
+            )
+            header_cells = rows[header_row_index]
+            headers = {}
+            for column_index, cell in enumerate(header_cells):
+                if _is_empty_excel_value(cell.value):
+                    continue
+                headers[column_index] = str(cell.value).strip()
+
+            header_locations = {}
+            for column_index, header in headers.items():
+                header_locations.setdefault(header.casefold(), []).append(
+                    header_cells[column_index].coordinate
+                )
+            for header, locations in header_locations.items():
+                if len(locations) > 1:
+                    add_finding(
+                        worksheet.title,
+                        ", ".join(locations),
+                        "Dubbele kolomnaam",
+                        "Aandacht",
+                        f"De kolomnaam '{header}' komt meerdere keren voor.",
+                        "Geef de kolommen unieke namen, zodat gegevens niet door elkaar raken.",
+                    )
+
+            data_rows = [
+                row
+                for row_index, row in enumerate(rows)
+                if row_index > header_row_index
+                and any(not _is_empty_excel_value(cell.value) for cell in row)
+            ]
+            summary[-1]["Rijen"] = len(data_rows)
+
+            for column_index in range(worksheet.max_column):
+                if column_index in headers or not any(
+                    column_index < len(row)
+                    and not _is_empty_excel_value(row[column_index].value)
+                    for row in data_rows
+                ):
+                    continue
+                add_finding(
+                    worksheet.title,
+                    header_cells[column_index].coordinate,
+                    "Ontbrekende kolomnaam",
+                    "Aandacht",
+                    f"Kolom {get_column_letter(column_index + 1)} bevat gegevens maar heeft geen kolomnaam.",
+                    "Voeg een duidelijke kolomnaam toe om de inhoud beter herkenbaar te maken.",
+                )
+
+            for column_index, header in headers.items():
+                values = [
+                    row[column_index]
+                    for row in data_rows
+                    if column_index < len(row)
+                ]
+                non_empty = [
+                    (
+                        row[column_index].value,
+                        row[column_index].coordinate,
+                        row[column_index].data_type,
+                    )
+                    for row in data_rows
+                    if column_index < len(row)
+                    and not _is_empty_excel_value(row[column_index].value)
+                ]
+                empty_count = len(values) - len(non_empty)
+                if non_empty and empty_count:
+                    empty_cells = [
+                        row[column_index].coordinate
+                        for row in data_rows
+                        if column_index < len(row)
+                        and _is_empty_excel_value(row[column_index].value)
+                    ]
+                    examples = ", ".join(empty_cells[:8])
+                    if len(empty_cells) > 8:
+                        examples += ", ..."
+                    add_finding(
+                        worksheet.title,
+                        examples,
+                        "Lege waarden",
+                        "Aandacht",
+                        f"'{header}' bevat {empty_count} lege cel(len) in {len(data_rows)} gegevensrijen.",
+                        "Controleer of dit veld verplicht is; vul ontbrekende waarden aan als dat nodig is.",
+                    )
+
+                if "e-mail" in header.casefold() or "email" in header.casefold():
+                    invalid = [
+                        (value, location)
+                        for value, location, data_type in non_empty
+                        if data_type != "f"
+                        if not email_pattern.fullmatch(str(value).strip())
+                    ]
+                    if invalid:
+                        examples = ", ".join(
+                            f"{location} ({_display_cell_value(value)[:40]})"
+                            for value, location in invalid[:8]
+                        )
+                        if len(invalid) > 8:
+                            examples += ", ..."
+                        add_finding(
+                            worksheet.title,
+                            examples,
+                            "E-mailadres",
+                            "Aandacht",
+                            f"{len(invalid)} waarde(n) in '{header}' lijken geen geldig e-mailadres.",
+                            "Controleer de spelling en het formaat; een adres kan ook bewust een afwijkende notatie hebben.",
+                        )
+
+                if "datum" in header.casefold() or "date" in header.casefold():
+                    invalid_dates = [
+                        (value, location)
+                        for value, location, data_type in non_empty
+                        if data_type != "f"
+                        if isinstance(value, str)
+                        and not _parse_advisory_date(value)
+                    ]
+                    if invalid_dates:
+                        examples = ", ".join(
+                            f"{location} ({_display_cell_value(value)[:40]})"
+                            for value, location in invalid_dates[:8]
+                        )
+                        if len(invalid_dates) > 8:
+                            examples += ", ..."
+                        add_finding(
+                            worksheet.title,
+                            examples,
+                            "Datumformaat",
+                            "Aandacht",
+                            f"{len(invalid_dates)} tekstwaarde(n) in '{header}' zijn niet herkend als datum.",
+                            "Controleer de datum en gebruik bij voorkeur één vast formaat, bijvoorbeeld dd-mm-jjjj.",
+                        )
+
+            duplicate_rows = {}
+            for row in data_rows:
+                values = tuple(
+                    _display_cell_value(cell.value)
+                    if not _is_empty_excel_value(cell.value)
+                    else ""
+                    for cell in row
+                )
+                duplicate_rows.setdefault(values, []).append(row[0].row)
+            duplicate_groups = [
+                row_numbers
+                for row_numbers in duplicate_rows.values()
+                if len(row_numbers) > 1
+            ]
+            if duplicate_groups:
+                duplicate_count = sum(len(group) - 1 for group in duplicate_groups)
+                locations = [
+                    f"{worksheet.title}!{row_number}"
+                    for group in duplicate_groups
+                    for row_number in group
+                ]
+                examples = ", ".join(locations[:12])
+                if len(locations) > 12:
+                    examples += ", ..."
+                add_finding(
+                    worksheet.title,
+                    examples,
+                    "Dubbele rijen",
+                    "Aandacht",
+                    f"{duplicate_count} mogelijke dubbele rij(en) gevonden.",
+                    "Controleer of dit echte duplicaten zijn voordat je gegevens verwijdert.",
+                )
+
+            for row in rows:
+                for cell in row:
+                    value = cell.value
+                    is_error = cell.data_type == "e" or (
+                        isinstance(value, str) and value.strip().upper() in excel_errors
+                    )
+                    if is_error:
+                        add_finding(
+                            worksheet.title,
+                            cell.coordinate,
+                            "Excel-foutwaarde",
+                            "Hoog",
+                            f"Excel toont de foutwaarde {_display_cell_value(value)}.",
+                            "Controleer de formule of invoer in deze cel en de cellen waarnaar deze verwijst.",
+                        )
+    finally:
+        workbook.close()
+
+    if not findings:
+        findings.append(
+            {
+                "Blad": "-",
+                "Cel(len)": "-",
+                "Controle": "Algemene controle",
+                "Prioriteit": "Info",
+                "Bevinding": "Er zijn geen opvallende problemen gevonden met de uitgevoerde controles.",
+                "Advies": "Controleer de gegevens en bedrijfsregels zelf; deze scan kan niet alle inhoudelijke fouten herkennen.",
+            }
+        )
+    return findings, summary
+
+
+def save_advice_report(destination, source_path, findings, summary):
+    def safe_report_value(value):
+        if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@")):
+            return "'" + value
+        return value
+
+    workbook = Workbook()
+    report_sheet = workbook.active
+    report_sheet.title = "Adviesrapport"
+    report_sheet.append([safe_report_value("Excel-controle - adviesrapport")])
+    report_sheet.append([safe_report_value(f"Bronbestand: {Path(source_path).name}")])
+    report_sheet.append([])
+    columns = ["Blad", "Cel(len)", "Controle", "Prioriteit", "Bevinding", "Advies"]
+    report_sheet.append(columns)
+    for finding in findings:
+        report_sheet.append([safe_report_value(finding[column]) for column in columns])
+
+    header_row = 4
+    for cell in report_sheet[header_row]:
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = PatternFill("solid", fgColor="1F4E78")
+        cell.alignment = Alignment(vertical="top", wrap_text=True)
+    report_sheet["A1"].font = Font(bold=True, size=16)
+    report_sheet.freeze_panes = "A5"
+    report_sheet.auto_filter.ref = f"A{header_row}:F{report_sheet.max_row}"
+    for column, width in {
+        "A": 22,
+        "B": 36,
+        "C": 20,
+        "D": 14,
+        "E": 65,
+        "F": 75,
+    }.items():
+        report_sheet.column_dimensions[column].width = width
+    for row in report_sheet.iter_rows(min_row=header_row + 1):
+        for cell in row:
+            cell.alignment = Alignment(vertical="top", wrap_text=True)
+
+    summary_sheet = workbook.create_sheet("Werkbladen")
+    summary_sheet.append(["Blad", "Gegevensrijen", "Kolommen"])
+    for cell in summary_sheet[1]:
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = PatternFill("solid", fgColor="1F4E78")
+    for item in summary:
+        summary_sheet.append(
+            [safe_report_value(item["Blad"]), item["Rijen"], item["Kolommen"]]
+        )
+    summary_sheet.freeze_panes = "A2"
+    summary_sheet.column_dimensions["A"].width = 32
+    summary_sheet.column_dimensions["B"].width = 18
+    summary_sheet.column_dimensions["C"].width = 14
+    workbook.save(destination)
+    workbook.close()
+
+
 class ExcelSorterenApp(ctk.CTk):
     def __init__(self):
         super().__init__()
-        self.title("Excel Sorteren - AI-assistent")
-        self.geometry("900x800")
-        self.minsize(720, 600)
+        self.title("Excel controleren - adviesrapport")
+        self.geometry("900x700")
+        self.minsize(720, 520)
 
         ctk.set_appearance_mode(os.getenv("APPEARANCE_MODE", "System"))
         ctk.set_default_color_theme("blue")
 
         self.file_path = None
-        self.result_workbook = None
-        self.generated_code = None
+        self.findings = None
+        self.summary = None
         self.busy = False
 
         self.grid_columnconfigure(0, weight=1)
-        self.grid_rowconfigure(6, weight=1)
+        self.grid_rowconfigure(7, weight=1)
 
         ctk.CTkLabel(
             self,
-            text="Excel Sorteren",
+            text="Excel controleren",
             font=ctk.CTkFont(size=26, weight="bold"),
         ).grid(row=0, column=0, padx=24, pady=(20, 2), sticky="w")
         ctk.CTkLabel(
             self,
-            text="Bouw complete Excel-werkboeken lokaal op met AI-gegenereerde pandas- en openpyxl-code.",
+            text="Herken mogelijke fouten en verbeterpunten; de bron wordt niet aangepast.",
             text_color=("gray35", "gray70"),
         ).grid(row=1, column=0, padx=24, pady=(0, 14), sticky="w")
 
@@ -2399,88 +2744,41 @@ class ExcelSorterenApp(ctk.CTk):
         self.file_label = ctk.CTkLabel(self.file_frame, text="Geen bestand geselecteerd", anchor="w")
         self.file_label.grid(row=0, column=1, padx=8, pady=12, sticky="ew")
 
-        self.config_frame = ctk.CTkFrame(self)
-        self.config_frame.grid(row=3, column=0, padx=24, pady=8, sticky="ew")
-        self.config_frame.grid_columnconfigure(1, weight=1)
-
-        ctk.CTkLabel(self.config_frame, text="Provider").grid(
-            row=0, column=0, padx=12, pady=(12, 6), sticky="w"
-        )
-        self.provider_menu = ctk.CTkOptionMenu(
-            self.config_frame,
-            values=list(PROVIDERS),
-            command=self.provider_changed,
-        )
-        self.provider_menu.grid(row=0, column=1, padx=12, pady=(12, 6), sticky="ew")
-        self.provider_menu.set("OpenAI")
-
-        ctk.CTkLabel(self.config_frame, text="API-key").grid(
-            row=1, column=0, padx=12, pady=6, sticky="w"
-        )
-        self.api_key_entry = ctk.CTkEntry(self.config_frame, show="*")
-        self.api_key_entry.grid(row=1, column=1, padx=12, pady=6, sticky="ew")
-        self.api_key_entry.insert(0, os.getenv(PROVIDERS["OpenAI"]["key"], ""))
-
-        ctk.CTkLabel(self.config_frame, text="Base-URL").grid(
-            row=2, column=0, padx=12, pady=6, sticky="w"
-        )
-        self.base_url_entry = ctk.CTkEntry(self.config_frame)
-        self.base_url_entry.grid(row=2, column=1, padx=12, pady=6, sticky="ew")
-
-        ctk.CTkLabel(self.config_frame, text="Model / deployment").grid(
-            row=3, column=0, padx=12, pady=(6, 12), sticky="w"
-        )
-        self.model_entry = ctk.CTkEntry(self.config_frame)
-        self.model_entry.grid(row=3, column=1, padx=12, pady=(6, 12), sticky="ew")
-        self.provider_changed("OpenAI")
-
-        ctk.CTkLabel(self.config_frame, text="Voorbeeldrijen als context (0-1000)").grid(
-            row=4, column=0, padx=12, pady=(6, 12), sticky="w"
-        )
-        self.context_rows_entry = ctk.CTkEntry(self.config_frame, width=100)
-        self.context_rows_entry.grid(row=4, column=1, padx=12, pady=(6, 12), sticky="w")
-        self.context_rows_entry.insert(0, os.getenv("CONTEXT_ROWS", "3"))
-
         self.action_frame = ctk.CTkFrame(self, fg_color="transparent")
-        self.action_frame.grid(row=5, column=0, padx=24, pady=4, sticky="ew")
+        self.action_frame.grid(row=3, column=0, padx=24, pady=4, sticky="ew")
         self.action_frame.grid_columnconfigure(0, weight=1)
         self.process_button = ctk.CTkButton(
             self.action_frame,
-            text="Verwerk Excel",
+            text="Controleer bestand",
             command=self.process_file,
             height=38,
         )
         self.process_button.grid(row=0, column=0, padx=(0, 8), sticky="ew")
-        self.code_button = ctk.CTkButton(
-            self.action_frame,
-            text="Bekijk gegenereerde code",
-            command=self.show_code,
-            state="disabled",
-            fg_color="gray",
-        )
-        self.code_button.grid(row=0, column=1, padx=8)
         self.save_button = ctk.CTkButton(
             self.action_frame,
-            text="Opslaan als...",
-            command=self.save_result,
+            text="Adviesrapport opslaan...",
+            command=self.save_report,
             state="disabled",
             fg_color="gray",
         )
-        self.save_button.grid(row=0, column=2, padx=(8, 0))
+        self.save_button.grid(row=0, column=1, padx=(8, 0))
 
         self.status_label = ctk.CTkLabel(self, text="Klaar", anchor="w")
-        self.status_label.grid(row=6, column=0, padx=24, pady=(8, 2), sticky="ew")
+        self.status_label.grid(row=4, column=0, padx=24, pady=(8, 2), sticky="ew")
         self.progress = ctk.CTkProgressBar(self, mode="indeterminate")
-        self.progress.grid(row=7, column=0, padx=24, pady=(2, 8), sticky="ew")
+        self.progress.grid(row=5, column=0, padx=24, pady=(2, 8), sticky="ew")
         self.progress.set(0)
 
-        ctk.CTkLabel(self, text="Voorbeeld van het resultaat (eerste 10 rijen)").grid(
-            row=8, column=0, padx=24, pady=(8, 4), sticky="w"
+        ctk.CTkLabel(self, text="Bevindingen en adviezen").grid(
+            row=6, column=0, padx=24, pady=(8, 4), sticky="w"
         )
-        self.preview_box = ctk.CTkTextbox(self, height=170, wrap="none")
-        self.preview_box.grid(row=9, column=0, padx=24, pady=(0, 20), sticky="nsew")
-        self.grid_rowconfigure(9, weight=1)
-        self._set_textbox(self.preview_box, "De preview verschijnt hier na verwerking.")
+        self.preview_box = ctk.CTkTextbox(self, height=300, wrap="word")
+        self.preview_box.grid(row=7, column=0, padx=24, pady=(0, 20), sticky="nsew")
+        self._set_textbox(
+            self.preview_box,
+            "Kies een .xlsx- of .xlsm-bestand en start de controle. "
+            "De controle draait lokaal; er worden geen gegevens verstuurd.",
+        )
 
     @staticmethod
     def _set_textbox(textbox, text):
@@ -2489,28 +2787,21 @@ class ExcelSorterenApp(ctk.CTk):
         textbox.insert("1.0", text)
         textbox.configure(state="disabled")
 
-    def provider_changed(self, provider):
-        settings = PROVIDERS[provider]
-        self.api_key_entry.delete(0, "end")
-        self.api_key_entry.insert(0, os.getenv(settings["key"], ""))
-        self.base_url_entry.delete(0, "end")
-        self.base_url_entry.insert(0, os.getenv(settings["url"], settings["default_url"]))
-        self.model_entry.delete(0, "end")
-        self.model_entry.insert(0, os.getenv(settings["model"], settings["default_model"]))
-
     def choose_file(self):
         selected = filedialog.askopenfilename(
             title="Kies een Excel-bestand",
-            filetypes=[("Excel-bestand", "*.xlsx"), ("Alle bestanden", "*.*")],
+            filetypes=[("Excel-bestand", "*.xlsx *.xlsm"), ("Alle bestanden", "*.*")],
         )
         if selected:
             self.file_path = Path(selected)
             self.file_label.configure(text=str(self.file_path))
-            self.result_workbook = None
-            self.generated_code = None
-            self.code_button.configure(state="disabled")
+            self.findings = None
+            self.summary = None
             self.save_button.configure(state="disabled")
-            self._set_textbox(self.preview_box, "De preview verschijnt hier na verwerking.")
+            self._set_textbox(
+                self.preview_box,
+                "Bestand geselecteerd. Start de controle om mogelijke problemen en adviezen te zien.",
+            )
 
     def _set_busy(self, busy, status):
         self.busy = busy
@@ -2519,144 +2810,94 @@ class ExcelSorterenApp(ctk.CTk):
             self.progress.start()
             self.process_button.configure(state="disabled")
             self.file_button.configure(state="disabled")
-            self.provider_menu.configure(state="disabled")
-            self.code_button.configure(state="disabled")
             self.save_button.configure(state="disabled")
         else:
             self.progress.stop()
             self.process_button.configure(state="normal")
             self.file_button.configure(state="normal")
-            self.provider_menu.configure(state="normal")
-            self.code_button.configure(state="normal" if self.generated_code else "disabled")
             self.save_button.configure(
-                state="normal" if self.result_workbook is not None else "disabled"
+                state="normal" if self.findings is not None else "disabled"
             )
 
     def process_file(self):
         if self.busy:
             return
         if not self.file_path:
-            messagebox.showwarning("Geen bestand", "Kies eerst een .xlsx-bestand.", parent=self)
-            return
-        try:
-            context_rows = parse_context_rows(self.context_rows_entry.get())
-        except ValueError as exc:
-            messagebox.showwarning("Ongeldig aantal voorbeeldrijen", str(exc), parent=self)
-            return
-        provider = self.provider_menu.get()
-        if provider == "Ollama (lokaal)":
-            privacy_notice = (
-                f"Maximaal de kolomnamen en de eerste {context_rows} rijen worden naar de "
-                "ingestelde Ollama-server gestuurd. Bij de standaardinstelling is dat "
-                "localhost op deze computer. Doorgaan?"
-            )
-        else:
-            privacy_notice = (
-                f"Maximaal de kolomnamen en de eerste {context_rows} rijen worden naar de "
-                "gekozen API-provider verzonden. De overige Excel-gegevens blijven lokaal. "
-                "Zero Data Retention hangt af van je provider, account en overeenkomst. Doorgaan?"
-            )
-        if not messagebox.askyesno(
-            "Voorbeeldgegevens naar AI-provider",
-            privacy_notice,
-            parent=self,
-        ):
+            messagebox.showwarning("Geen bestand", "Kies eerst een Excel-bestand.", parent=self)
             return
 
-        config = {
-            "api_key": self.api_key_entry.get(),
-            "base_url": self.base_url_entry.get(),
-            "model": self.model_entry.get(),
-            "provider": provider,
-            "context_rows": context_rows,
-        }
         source_path = self.file_path
-        self.result_workbook = None
-        self.generated_code = None
-        self._set_busy(True, "Excel inlezen; AI maakt de datatransformatiefunctie...")
+        self.findings = None
+        self.summary = None
+        self._set_busy(True, "Excel-bestand wordt lokaal gecontroleerd...")
         threading.Thread(
             target=self._process_worker,
-            args=(source_path, config),
+            args=(source_path,),
             daemon=True,
         ).start()
 
-    def _process_worker(self, source_path, config):
+    def _process_worker(self, source_path):
         try:
-            frame = load_source_dataframe(source_path)
-            result, code = request_transform(
-                frame,
-                "",
-                config["api_key"],
-                config["base_url"],
-                config["model"],
-                provider=config["provider"],
-                context_rows=config["context_rows"],
-                progress_callback=lambda count: self.after(
-                    0, self._update_generation_progress, count
-                ),
-            )
-            self.after(0, self._process_succeeded, result, code)
+            findings, summary = analyze_workbook(source_path)
+            self.after(0, self._process_succeeded, findings, summary)
         except Exception as exc:
             self.after(0, self._process_failed, str(exc))
 
-    def _update_generation_progress(self, character_count):
-        message = f"AI genereert datatransformatie... {character_count:,} tekens ontvangen"
-        self.status_label.configure(text=message)
-
-    def _process_succeeded(self, workbook, code):
-        self.result_workbook = workbook
-        self.generated_code = code
-        self._set_textbox(self.preview_box, preview_workbook(workbook))
-        self._set_busy(False, f"Klaar - {len(workbook.sheetnames):,} werkbladen aangemaakt.")
+    def _process_succeeded(self, findings, summary):
+        self.findings = findings
+        self.summary = summary
+        preview_lines = [
+            f"Gecontroleerde werkbladen: {len(summary)}",
+            f"Aantal bevindingen: {len(findings)}",
+            "",
+        ]
+        for index, finding in enumerate(findings, start=1):
+            preview_lines.extend(
+                [
+                    f"{index}. [{finding['Prioriteit']}] {finding['Controle']} - {finding['Blad']}",
+                    f"   Locatie: {finding['Cel(len)']}",
+                    f"   Bevinding: {finding['Bevinding']}",
+                    f"   Advies: {finding['Advies']}",
+                    "",
+                ]
+            )
+        self._set_textbox(self.preview_box, "\n".join(preview_lines).rstrip())
+        self._set_busy(False, f"Controle klaar - {len(findings):,} bevinding(en).")
 
     def _process_failed(self, error):
         self._set_busy(False, "Verwerking mislukt.")
-        messagebox.showerror("Verwerkingsfout", error, parent=self)
+        messagebox.showerror("Controlefout", error, parent=self)
 
-    def show_code(self):
-        if not self.generated_code:
-            return
-        window = ctk.CTkToplevel(self)
-        window.title("Gegenereerde datatransformatiefunctie")
-        window.geometry("760x520")
-        window.grid_columnconfigure(0, weight=1)
-        window.grid_rowconfigure(0, weight=1)
-        code_box = ctk.CTkTextbox(window, wrap="none")
-        code_box.grid(row=0, column=0, padx=16, pady=16, sticky="nsew")
-        code_box.insert("1.0", self.generated_code)
-        code_box.configure(state="disabled")
-        window.transient(self)
-
-    def save_result(self):
-        if self.busy or self.result_workbook is None or self.file_path is None:
+    def save_report(self):
+        if self.busy or self.findings is None or self.summary is None or self.file_path is None:
             return
         destination = filedialog.asksaveasfilename(
-            title="Resultaat opslaan als",
-            defaultextension=".xlsm",
-            initialfile=f"{self.file_path.stem}_bewerkt.xlsm",
-            filetypes=[("Excel-bestand met automatische invoer", "*.xlsm")],
+            title="Adviesrapport opslaan als",
+            defaultextension=".xlsx",
+            initialfile=f"{self.file_path.stem}_adviesrapport.xlsx",
+            filetypes=[("Excel-bestand", "*.xlsx")],
         )
         if not destination:
             return
-        self._set_busy(True, "Resultaat wordt opgeslagen...")
+        self._set_busy(True, "Adviesrapport wordt opgeslagen...")
         threading.Thread(
-            target=self._save_worker,
-            args=(Path(destination), self.result_workbook),
+            target=self._save_report_worker,
+            args=(Path(destination), self.file_path, self.findings, self.summary),
             daemon=True,
         ).start()
 
-    def _save_worker(self, destination, workbook):
+    def _save_report_worker(self, destination, source_path, findings, summary):
         try:
-            save_workbook_with_macros(workbook, destination)
-            self.after(0, self._save_succeeded, destination)
+            save_advice_report(destination, source_path, findings, summary)
+            self.after(0, self._save_report_succeeded, destination)
         except Exception as exc:
-            self.after(0, self._save_failed, str(exc))
+            self.after(0, self._save_report_failed, str(exc))
 
-    def _save_succeeded(self, destination):
-        self._set_busy(False, f"Opgeslagen: {destination}")
-        messagebox.showinfo("Opgeslagen", f"Het bestand is opgeslagen:\n{destination}", parent=self)
+    def _save_report_succeeded(self, destination):
+        self._set_busy(False, f"Rapport opgeslagen: {destination}")
+        messagebox.showinfo("Opgeslagen", f"Het rapport is opgeslagen:\n{destination}", parent=self)
 
-    def _save_failed(self, error):
+    def _save_report_failed(self, error):
         self._set_busy(False, "Opslaan mislukt.")
         messagebox.showerror("Opslagfout", error, parent=self)
 

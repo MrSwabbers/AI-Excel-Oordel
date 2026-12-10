@@ -4,3 +4,4 @@ openpyxl
 openai
 python-dotenv
 pyinstaller
+Flask

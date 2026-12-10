@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="nl">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Resultaten - Excel controleren</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
+</head>
+<body>
+    <main class="page results-page">
+        <header class="results-header">
+            <div>
+                <p class="eyebrow">Controle gereed</p>
+                <h1>Bevindingen</h1>
+                <p class="filename">{{ filename }}</p>
+            </div>
+            <div class="actions">
+                <a class="secondary" href="{{ url_for('index') }}">Nieuw bestand</a>
+                <a class="primary" href="{{ url_for('download_report', session_id=session_id) }}">Rapport downloaden</a>
+            </div>
+        </header>
+
+        <section class="stat-grid">
+            <article><span>Werkbladen</span><strong>{{ summary|length }}</strong></article>
+            <article><span>Bevindingen</span><strong>{{ findings|length }}</strong></article>
+            <article><span>Bronbestand</span><strong>Ongewijzigd</strong></article>
+        </section>
+
+        <section class="table-card">
+            <div class="table-heading">
+                <h2>Adviezen</h2>
+            </div>
+            <div class="table-scroll">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Prioriteit</th>
+                            <th>Controle</th>
+                            <th>Blad</th>
+                            <th>Cel(len)</th>
+                            <th>Bevinding</th>
+                            <th>Advies</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for finding in findings %}
+                        <tr>
+                            <td><span class="priority priority-{{ finding['Prioriteit'].lower()|replace(' ', '-') }}">{{ finding['Prioriteit'] }}</span></td>
+                            <td>{{ finding['Controle'] }}</td>
+                            <td>{{ finding['Blad'] }}</td>
+                            <td>{{ finding['Cel(len)'] }}</td>
+                            <td>{{ finding['Bevinding'] }}</td>
+                            <td>{{ finding['Advies'] }}</td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        <section class="table-card worksheet-card">
+            <div class="table-heading"><h2>Werkbladen</h2></div>
+            <div class="table-scroll">
+                <table class="worksheet-table">
+                    <thead><tr><th>Blad</th><th>Gegevensrijen</th><th>Kolommen</th></tr></thead>
+                    <tbody>
+                        {% for item in summary %}
+                        <tr><td>{{ item['Blad'] }}</td><td>{{ item['Rijen'] }}</td><td>{{ item['Kolommen'] }}</td></tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        <form method="post" action="{{ url_for('clear_session', session_id=session_id) }}" class="clear-form">
+            <button type="submit" class="text-button">Verwijder geüploade gegevens</button>
+        </form>
+    </main>
+</body>
+</html>
