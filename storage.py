@@ -18,7 +18,7 @@ class ReportSession(Base):
     filename: Mapped[str] = mapped_column(String(255), nullable=False)
     source_data: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
     findings: Mapped[list] = mapped_column(JSONB, nullable=False)
-    summary: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    summary: Mapped[list] = mapped_column(JSONB, nullable=False)
 
 
 def _database_url():
