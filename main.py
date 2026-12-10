@@ -13,7 +13,14 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
-import customtkinter as ctk
+try:
+    import customtkinter as ctk
+    from tkinter import filedialog, messagebox
+except ImportError:
+    ctk = None
+    filedialog = None
+    messagebox = None
+
 import numpy as np
 import pandas as pd
 from dotenv import load_dotenv
@@ -25,7 +32,6 @@ from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.datavalidation import DataValidation
 from openpyxl.worksheet.table import Table, TableStyleInfo
 from openpyxl.workbook.defined_name import DefinedName
-from tkinter import filedialog, messagebox
 
 
 APP_DIR = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
@@ -2707,7 +2713,7 @@ def save_advice_report(destination, source_path, findings, summary):
     workbook.close()
 
 
-class ExcelSorterenApp(ctk.CTk):
+class ExcelSorterenApp(ctk.CTk if ctk is not None else object):
     def __init__(self):
         super().__init__()
         self.title("Excel controleren - adviesrapport")
@@ -2903,4 +2909,27 @@ class ExcelSorterenApp(ctk.CTk):
 
 
 if __name__ == "__main__":
+    has_desktop_display = os.name == "nt" or bool(os.getenv("DISPLAY"))
+    railway_environment = bool(os.getenv("RAILWAY_ENVIRONMENT"))
+
+    if railway_environment or not has_desktop_display:
+        port = os.getenv("PORT", "5000")
+        command = [
+            sys.executable,
+            "-m",
+            "gunicorn",
+            "app:app",
+            "--bind",
+            f"0.0.0.0:{port}",
+            "--workers",
+            "1",
+            "--timeout",
+            "120",
+        ]
+        raise SystemExit(subprocess.call(command))
+
+    if ctk is None:
+        raise SystemExit(
+            "Deze desktopversie kan niet starten. Gebruik app.py voor de webversie."
+        )
     ExcelSorterenApp().mainloop()

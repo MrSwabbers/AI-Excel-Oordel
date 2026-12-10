@@ -25,6 +25,7 @@ Dit zijn signalen om te controleren, geen bewijs dat een cel fout is. De scan ke
    ```powershell
    py -m venv .venv
    .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+   .\.venv\Scripts\python.exe -m pip install customtkinter pyinstaller
    .\.venv\Scripts\python.exe main.py
    ```
 
@@ -39,6 +40,19 @@ Na het installeren van de dependencies:
 ```
 
 Open daarna `http://127.0.0.1:5000`. Upload een `.xlsx`- of `.xlsm`-bestand via de webpagina en download het adviesrapport als Excel-bestand.
+
+## Deployen op Railway
+
+1. Maak een nieuw project in Railway en kies **Deploy from GitHub repo**.
+2. Selecteer deze repository. Railway gebruikt `railway.toml` en start de Flask-app met Gunicorn.
+3. Voeg geen API-key toe voor de normale Excelcontrole; uploads worden in Railway tijdelijk verwerkt en blijven niet in het bronbestand staan.
+4. Open na de deployment de gegenereerde Railway-domein-URL. De healthcheck staat op `/health`.
+
+Lokale ontwikkeling met Gunicorn:
+
+```powershell
+gunicorn app:app --bind 0.0.0.0:5000 --workers 1 --timeout 120
+```
 
 ## Windows-executable bouwen
 

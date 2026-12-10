@@ -1,0 +1,9 @@
+.git
+.venv
+.venv-local
+.venv-check
+build
+dist
+__pycache__
+*.pyc
+*.xlsx

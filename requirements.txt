@@ -1,7 +1,6 @@
-customtkinter
 pandas
 openpyxl
 openai
 python-dotenv
-pyinstaller
 Flask
+gunicorn

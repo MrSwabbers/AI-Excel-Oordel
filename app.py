@@ -1,4 +1,5 @@
 import io
+import os
 import secrets
 import shutil
 import tempfile
@@ -18,6 +19,11 @@ _sessions = {}
 _sessions_lock = Lock()
 _session_dir = Path(tempfile.gettempdir()) / "excel-sorteren-web"
 _session_dir.mkdir(parents=True, exist_ok=True)
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok"}
 
 
 def _cleanup_sessions():
@@ -142,4 +148,8 @@ def clear_session(session_id):
 
 
 if __name__ == "__main__":
-    app.run(host="127.0.0.1", port=5000, debug=False)
+    app.run(
+        host="0.0.0.0",
+        port=int(os.getenv("PORT", "5000")),
+        debug=False,
+    )
