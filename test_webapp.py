@@ -1,8 +1,13 @@
 import io
+import json
+import socket
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from openpyxl import Workbook
 
+import app as webapp
 from app import app
 
 
@@ -39,6 +44,10 @@ class WebAppTests(unittest.TestCase):
         html = response.get_data(as_text=True)
         self.assertIn("Bevindingen", html)
         self.assertIn("relaties.xlsx", html)
+        self.assertIn('name="api_key" type="password"', html)
+        self.assertIn("Mistral", html)
+        self.assertIn("Google AI Studio", html)
+        self.assertIn("Aangepaste provider", html)
 
         report_match = __import__("re").search(
             r'href="(/report/[^"]+)"',
@@ -51,6 +60,184 @@ class WebAppTests(unittest.TestCase):
             download.headers["Content-Type"],
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         )
+
+    def test_ai_summary_uses_grouped_findings_without_cell_values(self):
+        finding = {
+            "Prioriteit": "Aandacht",
+            "Controle": "E-mailadres",
+            "Blad": "Relaties",
+            "Cel(len)": "B2 (privé@example.com)",
+            "Bevinding": "1 waarde(n) lijken geen geldig e-mailadres.",
+            "Advies": "Controleer de spelling en het formaat.",
+        }
+        response_message = SimpleNamespace(content="Controleer de e-mailadressen.")
+        response = SimpleNamespace(
+            choices=[SimpleNamespace(message=response_message)]
+        )
+
+        with patch("app.OpenAI") as openai_client:
+            openai_client.return_value.chat.completions.create.return_value = response
+            result = webapp._generate_ai_summary(
+                [finding],
+                "test-key",
+                "https://api.openai.com/v1",
+                "gpt-4o-mini",
+            )
+
+        self.assertEqual(result, "Controleer de e-mailadressen.")
+        openai_client.assert_called_once_with(
+            api_key="test-key",
+            base_url="https://api.openai.com/v1",
+            timeout=30.0,
+        )
+        request = openai_client.return_value.chat.completions.create.call_args.kwargs
+        self.assertEqual(request["model"], "gpt-4o-mini")
+        self.assertEqual(request["messages"][0]["role"], "system")
+        sent_findings = json.loads(request["messages"][1]["content"])
+        self.assertEqual(sent_findings[0]["controle"], "E-mailadres")
+        self.assertNotIn("privé@example.com", request["messages"][1]["content"])
+        self.assertNotIn("cel", sent_findings[0])
+
+    def test_summary_endpoint_displays_generated_summary(self):
+        source = Workbook()
+        worksheet = source.active
+        worksheet.append(["Naam", "E-mail"])
+        worksheet.append(["Acme", "geen-adres"])
+        buffer = io.BytesIO()
+        source.save(buffer)
+        buffer.seek(0)
+
+        with patch(
+            "app._generate_ai_summary",
+            return_value="Controleer de e-mailadressen.",
+        ) as generate_summary:
+            upload = self.client.post(
+                "/analyze",
+                data={"file": (buffer, "relaties.xlsx")},
+                content_type="multipart/form-data",
+            )
+            report_match = __import__("re").search(
+                r'href="(/report/[^"]+)"',
+                upload.get_data(as_text=True),
+            )
+            self.assertIsNotNone(report_match)
+            session_id = report_match.group(1).removeprefix("/report/")
+
+            response = self.client.post(
+                f"/summarize/{session_id}",
+                data={
+                    "api_key": "temporary-test-key",
+                    "provider": "google_ai_studio",
+                    "base_url": "https://user-supplied.invalid/v1",
+                    "model": "gemini-4-hydrogen",
+                },
+            )
+
+        self.assertEqual(response.status_code, 200)
+        html = response.get_data(as_text=True)
+        self.assertIn("Controleer de e-mailadressen.", html)
+        self.assertNotIn("temporary-test-key", html)
+        generate_summary.assert_called_once()
+        self.assertEqual(
+            generate_summary.call_args.args[1:],
+            (
+                "temporary-test-key",
+                "https://generativelanguage.googleapis.com/v1beta/openai/",
+                "gemini-4-hydrogen",
+            ),
+        )
+        self.assertNotIn("api_key", webapp._sessions[session_id])
+
+    def test_summary_endpoint_uses_custom_base_url(self):
+        source = Workbook()
+        source.active.append(["Naam"])
+        source.active.append(["Acme"])
+        buffer = io.BytesIO()
+        source.save(buffer)
+        buffer.seek(0)
+
+        with (
+            patch("app._validate_custom_base_url", return_value="https://custom.example/v1"),
+            patch(
+                "app._generate_ai_summary",
+                return_value="Samenvatting.",
+            ) as generate_summary,
+        ):
+            upload = self.client.post(
+                "/analyze",
+                data={"file": (buffer, "relaties.xlsx")},
+                content_type="multipart/form-data",
+            )
+            report_match = __import__("re").search(
+                r'href="(/report/[^"]+)"',
+                upload.get_data(as_text=True),
+            )
+            self.assertIsNotNone(report_match)
+            session_id = report_match.group(1).removeprefix("/report/")
+
+            response = self.client.post(
+                f"/summarize/{session_id}",
+                data={
+                    "api_key": "temporary-test-key",
+                    "provider": "custom",
+                    "base_url": "https://custom.example/v1",
+                    "model": "custom-model",
+                },
+            )
+
+        self.assertEqual(response.status_code, 200)
+        generate_summary.assert_called_once()
+        self.assertEqual(
+            generate_summary.call_args.args[1:],
+            (
+                "temporary-test-key",
+                "https://custom.example/v1",
+                "custom-model",
+            ),
+        )
+
+    def test_summary_endpoint_requires_api_key(self):
+        source = Workbook()
+        worksheet = source.active
+        worksheet.append(["Naam"])
+        worksheet.append(["Acme"])
+        buffer = io.BytesIO()
+        source.save(buffer)
+        buffer.seek(0)
+
+        upload = self.client.post(
+            "/analyze",
+            data={"file": (buffer, "relaties.xlsx")},
+            content_type="multipart/form-data",
+        )
+        report_match = __import__("re").search(
+            r'href="(/report/[^"]+)"',
+            upload.get_data(as_text=True),
+        )
+        self.assertIsNotNone(report_match)
+        session_id = report_match.group(1).removeprefix("/report/")
+        response = self.client.post(
+            f"/summarize/{session_id}",
+            data={"provider": "openai", "model": "gpt-4o-mini"},
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn(
+            "Vul een geldige API-key in",
+            response.get_data(as_text=True),
+        )
+
+    def test_custom_provider_rejects_private_host(self):
+        with self.assertRaisesRegex(ValueError, "publiek bereikbare"):
+            webapp._validate_custom_base_url("https://127.0.0.1/v1")
+
+    def test_custom_provider_accepts_public_https_host(self):
+        public_address = (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 443))
+        with patch("app.socket.getaddrinfo", return_value=[public_address]):
+            base_url = webapp._validate_custom_base_url(
+                "https://api.example.com/v1/"
+            )
+        self.assertEqual(base_url, "https://api.example.com/v1")
 
 
 if __name__ == "__main__":

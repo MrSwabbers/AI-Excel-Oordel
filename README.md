@@ -40,13 +40,15 @@ Na het installeren van de dependencies:
 ```
 
 Open daarna `http://127.0.0.1:5000`. Upload een `.xlsx`- of `.xlsm`-bestand via de webpagina en download het adviesrapport als Excel-bestand.
+Op de resultatenpagina kun je zelf een API-key invoeren en kiezen tussen OpenAI, Mistral, Google AI Studio of een aangepaste provider. Bij de standaardproviders worden base URL en model ingevuld; bij een aangepaste provider vul je die zelf in. Voor Google AI Studio gebruik je een Gemini API-key. De sleutel wordt alleen voor de aanvraag gebruikt en niet opgeslagen. Aangepaste endpoints moeten een publiek bereikbare HTTPS-URL zijn. De AI krijgt alleen gegroepeerde controles, prioriteiten, bevindingen en adviezen; het werkboek, celwaarden en celadressen worden niet verstuurd.
 
 ## Deployen op Railway
 
 1. Maak een nieuw project in Railway en kies **Deploy from GitHub repo**.
 2. Selecteer deze repository. Railway gebruikt `railway.toml` en start de Flask-app met Gunicorn.
-3. Voeg geen API-key toe voor de normale Excelcontrole; uploads worden in Railway tijdelijk verwerkt en blijven niet in het bronbestand staan.
-4. Open na de deployment de gegenereerde Railway-domein-URL. De healthcheck staat op `/health`.
+3. Er zijn geen AI-variabelen nodig op Railway: de gebruiker voert de API-key zelf in op de resultatenpagina en kiest een provider.
+4. De gewone Excelcontrole werkt zonder API-key. De AI-samenvatting wordt alleen na een klik aangevraagd; daarvoor worden gegroepeerde bevindingen en adviezen naar de gekozen API gestuurd, niet het werkboek of celwaarden.
+5. Open na de deployment de gegenereerde Railway-domein-URL. De healthcheck staat op `/health`.
 
 Lokale ontwikkeling met Gunicorn:
 

@@ -26,6 +26,42 @@
             <article><span>Bronbestand</span><strong>Ongewijzigd</strong></article>
         </section>
 
+        <section class="table-card ai-card">
+            <div class="table-heading">
+                <h2>AI-samenvatting</h2>
+                <p>Laat de belangrijkste aandachtspunten en vervolgstappen samenvatten.</p>
+            </div>
+            <p class="ai-privacy">Je API-key wordt alleen voor deze aanvraag gebruikt en niet opgeslagen. Alleen gegroepeerde bevindingen, controles en adviezen gaan naar de gekozen API; het Excel-bestand, celwaarden en celadressen worden niet verstuurd.</p>
+            {% if ai_error %}
+            <div class="alert ai-alert">{{ ai_error }}</div>
+            {% endif %}
+            {% if ai_summary %}
+            <div class="ai-summary">{{ ai_summary }}</div>
+            {% else %}
+            <form method="post" action="{{ url_for('summarize_findings', session_id=session_id) }}" class="ai-form">
+                <label for="ai-provider">AI-provider</label>
+                <select id="ai-provider" name="provider">
+                    <option value="openai" data-base-url="{{ ai_providers['openai']['base_url'] }}" data-model="{{ ai_providers['openai']['model'] }}" {% if ai_provider == 'openai' %}selected{% endif %}>OpenAI</option>
+                    <option value="mistral" data-base-url="{{ ai_providers['mistral']['base_url'] }}" data-model="{{ ai_providers['mistral']['model'] }}" {% if ai_provider == 'mistral' %}selected{% endif %}>Mistral</option>
+                    <option value="google_ai_studio" data-base-url="{{ ai_providers['google_ai_studio']['base_url'] }}" data-model="{{ ai_providers['google_ai_studio']['model'] }}" {% if ai_provider == 'google_ai_studio' %}selected{% endif %}>Google AI Studio</option>
+                    <option value="custom" {% if ai_provider == 'custom' %}selected{% endif %}>Aangepaste provider</option>
+                </select>
+
+                <label for="ai-api-key">API-key</label>
+                <input id="ai-api-key" name="api_key" type="password" autocomplete="new-password" maxlength="4096" required>
+
+                <label for="ai-base-url">Base URL</label>
+                <input id="ai-base-url" name="base_url" type="url" value="{{ ai_base_url }}" {% if ai_provider != 'custom' %}readonly{% endif %} maxlength="2048" required>
+                <small class="ai-field-help">Bij een aangepaste provider is een publiek bereikbare HTTPS-URL vereist.</small>
+
+                <label for="ai-model">Model</label>
+                <input id="ai-model" name="model" type="text" value="{{ ai_model }}" maxlength="128" required>
+
+                <button type="submit" class="primary">Maak AI-samenvatting</button>
+            </form>
+            {% endif %}
+        </section>
+
         <section class="table-card">
             <div class="table-heading">
                 <h2>Adviezen</h2>
@@ -76,5 +112,28 @@
             <button type="submit" class="text-button">Verwijder geüploade gegevens</button>
         </form>
     </main>
+    <script>
+        const providerSelect = document.getElementById("ai-provider");
+        const baseUrlInput = document.getElementById("ai-base-url");
+        const modelInput = document.getElementById("ai-model");
+
+        if (providerSelect && baseUrlInput && modelInput) {
+            const updateProviderFields = (setDefaults) => {
+                const option = providerSelect.selectedOptions[0];
+                const isCustom = option.value === "custom";
+                baseUrlInput.readOnly = !isCustom;
+                if (setDefaults && !isCustom) {
+                    baseUrlInput.value = option.dataset.baseUrl;
+                    modelInput.value = option.dataset.model;
+                } else if (setDefaults) {
+                    baseUrlInput.value = "";
+                    modelInput.value = "";
+                }
+            };
+
+            providerSelect.addEventListener("change", () => updateProviderFields(true));
+            updateProviderFields(false);
+        }
+    </script>
 </body>
 </html>

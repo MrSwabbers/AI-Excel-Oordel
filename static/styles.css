@@ -188,6 +188,18 @@ body {
 .table-card { margin-top: 14px; overflow: hidden; }
 .table-heading { padding: 18px 20px 12px; }
 .table-heading h2 { margin: 0; }
+.table-heading p { margin: 8px 0 0; color: var(--muted); }
+.ai-card { padding-bottom: 18px; }
+.ai-summary, .ai-privacy { margin: 0 20px 16px; }
+.ai-summary { padding: 16px; border-radius: 12px; background: #f8fafc; line-height: 1.65; white-space: pre-line; }
+.ai-privacy { color: var(--muted); font-size: 13px; line-height: 1.5; }
+.ai-form { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 10px 14px; align-items: center; margin: 0 20px; }
+.ai-form label { font-size: 14px; font-weight: 700; }
+.ai-form input, .ai-form select { width: 100%; min-height: 42px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 8px; color: var(--ink); background: white; font: inherit; }
+.ai-form input[readonly] { color: var(--muted); background: #f8fafc; }
+.ai-form small { grid-column: 2; margin-top: -6px; color: var(--muted); font-size: 12px; }
+.ai-form button { grid-column: 2; justify-self: start; margin-top: 6px; }
+.ai-alert { margin: 0 20px 16px; }
 .table-scroll { overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; font-size: 14px; }
 th, td { padding: 13px 14px; border-top: 1px solid var(--line); text-align: left; vertical-align: top; }
@@ -212,6 +224,8 @@ td { min-width: 120px; line-height: 1.45; }
     .page { width: min(100% - 24px, 1120px); padding-top: 12px; }
     .hero { min-height: 220px; padding: 32px 24px; }
     .upload-form, .check-grid, .stat-grid { grid-template-columns: 1fr; }
+    .ai-form { grid-template-columns: 1fr; }
+    .ai-form small, .ai-form button { grid-column: 1; }
     .upload-form .primary { min-height: 52px; }
     .results-header { align-items: start; flex-direction: column; padding: 28px 24px; }
     .actions { width: 100%; flex-direction: column; }
