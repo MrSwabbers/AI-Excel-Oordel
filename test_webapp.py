@@ -1,7 +1,9 @@
 import io
 import json
 import socket
+import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -148,6 +150,37 @@ class WebAppTests(unittest.TestCase):
         )
         self.assertNotIn("api_key", webapp._sessions[session_id])
 
+    def test_analyze_persists_session_when_database_is_enabled(self):
+        source = Workbook()
+        source.active.append(["Naam"])
+        source.active.append(["Acme"])
+        buffer = io.BytesIO()
+        source.save(buffer)
+        buffer.seek(0)
+
+        with (
+            patch("app.database_enabled", return_value=True),
+            patch("app.cleanup_report_sessions"),
+            patch("app.save_report_session", return_value=True) as persist_session,
+        ):
+            response = self.client.post(
+                "/analyze",
+                data={"file": (buffer, "relaties.xlsx")},
+                content_type="multipart/form-data",
+            )
+
+        self.assertEqual(response.status_code, 200)
+        html = response.get_data(as_text=True)
+        report_match = __import__("re").search(
+            r'href="(/report/[^"]+)"',
+            html,
+        )
+        self.assertIsNotNone(report_match)
+        session_id = report_match.group(1).removeprefix("/report/")
+        self.assertEqual(persist_session.call_args.args[0], session_id)
+        self.assertTrue(persist_session.call_args.args[2].startswith(b"PK"))
+        self.assertNotIn(session_id, webapp._sessions)
+
     def test_summary_endpoint_uses_custom_base_url(self):
         source = Workbook()
         source.active.append(["Naam"])
@@ -226,6 +259,66 @@ class WebAppTests(unittest.TestCase):
             "Vul een geldige API-key in",
             response.get_data(as_text=True),
         )
+
+    def test_summary_endpoint_persists_summary_when_database_is_enabled(self):
+        session_id = "persisted-summary-test"
+        session = {
+            "id": session_id,
+            "created": 1,
+            "source": "unused.xlsx",
+            "filename": "relaties.xlsx",
+            "findings": [],
+            "summary": [],
+            "ai_summary": None,
+        }
+        with (
+            patch("app._get_session", return_value=session),
+            patch("app.database_enabled", return_value=True),
+            patch("app.update_report_summary", return_value=True) as persist_summary,
+            patch("app._generate_ai_summary", return_value="Samenvatting."),
+        ):
+            response = self.client.post(
+                f"/summarize/{session_id}",
+                data={
+                    "api_key": "temporary-test-key",
+                    "provider": "openai",
+                    "model": "gpt-4o-mini",
+                },
+            )
+
+        self.assertEqual(response.status_code, 200)
+        persist_summary.assert_called_once_with(session_id, "Samenvatting.")
+
+    def test_get_session_materializes_persisted_workbook_and_ai_summary(self):
+        session_id = "persisted-session-test"
+        persisted_session = {
+            "id": session_id,
+            "created": 1,
+            "filename": "relaties.xlsx",
+            "source_data": b"workbook-data",
+            "findings": [],
+            "summary": [],
+            "ai_summary": "Bewaarde samenvatting.",
+        }
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with (
+                patch("app._session_dir", Path(temp_dir)),
+                patch("app.database_enabled", return_value=True),
+                patch("app.cleanup_report_sessions"),
+                patch(
+                    "app.load_report_session",
+                    return_value=persisted_session.copy(),
+                ),
+            ):
+                session = webapp._get_session(session_id)
+                self.assertEqual(session["id"], session_id)
+                self.assertEqual(session["ai_summary"], "Bewaarde samenvatting.")
+                self.assertEqual(
+                    Path(session["source"]).read_bytes(),
+                    b"workbook-data",
+                )
+            webapp._sessions.pop(session_id, None)
 
     def test_custom_provider_rejects_private_host(self):
         with self.assertRaisesRegex(ValueError, "publiek bereikbare"):
